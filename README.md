@@ -2,6 +2,14 @@
 
 Lightweight native Windows security and system-monitoring app built in Rust with a dark crimson UI. It watches processes, CPU/GPU/RAM, network connections and persistence in real time, cleans known IOC artifacts, installs like a regular Windows app, runs in the system tray, and updates itself automatically from GitHub Releases.
 
+## Promo film
+
+[![SpiredmSecure promo film](https://github.com/akshaynstack/spiredmsecure/releases/download/v0.1.3/SpiredmSecure-Promo-poster.png)](https://github.com/akshaynstack/spiredmsecure/releases/download/v0.1.3/SpiredmSecure-Promo-1080p.mp4)
+
+A 41-second motion-graphics promo — no voice-over, cut to a custom trap soundtrack synced beat-for-beat. It walks through the app as it actually looks: the live guard overview, process filtering and detail card, network C2 hits, one-click cleanup from AT RISK to PROTECTED, the native Rust internals, tray mode and the auto-update popup.
+
+**[▶ Watch the promo film — 1920×1080 MP4 →](https://github.com/akshaynstack/spiredmsecure/releases/download/v0.1.3/SpiredmSecure-Promo-1080p.mp4)**
+
 ## Download & install
 
 Grab the latest release from the [Releases page](https://github.com/akshaynstack/spiredmsecure/releases/latest):

@@ -5,3 +5,6 @@
 *.log
 .DS_Store
 Thumbs.db
+
+# promo video workspace (local only)
+/promo/
