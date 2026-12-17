@@ -1,6 +1,8 @@
+use crate::install;
 use crate::model::{Action, Snapshot, Tab};
 use crate::telemetry;
 use crate::theme::*;
+use crate::tray;
 use crate::updater;
 use crate::views::{self, UiState};
 use crate::widgets::*;
@@ -8,7 +10,8 @@ use egui::{
     Align, Align2, Color32, CursorIcon, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke,
     Ui, UiBuilder, ViewportCommand,
 };
-use std::sync::mpsc::Sender;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +19,15 @@ struct Toast {
     text: String,
     ok: bool,
     until: Instant,
+}
+
+enum InstallPhase {
+    /// Normal app operation (already installed, or user chose portable mode).
+    Ready,
+    Running,
+    /// Installed; the new copy is starting and this process is closing.
+    Done,
+    Failed(String),
 }
 
 pub struct SpiredmApp {
@@ -34,16 +46,45 @@ pub struct SpiredmApp {
     update_popup_open: bool,
     update_notified_version: Option<String>,
     manual_check_pending: bool,
+    install_phase: InstallPhase,
+    install_rx: Option<Receiver<Result<PathBuf, String>>>,
+    tray_events: Option<Receiver<tray::TrayEvent>>,
+    hidden_to_tray: bool,
+    hide_cmd_sent: bool,
+    tray_balloon_shown: bool,
+    exiting: bool,
+    confirm_uninstall: bool,
+}
+
+fn spawn_install_worker(ctx: &egui::Context) -> Receiver<Result<PathBuf, String>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<PathBuf, String>>();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        // Let the install splash paint before doing the work.
+        std::thread::sleep(Duration::from_millis(650));
+        let result = install::install();
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
 }
 
 impl SpiredmApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
         crate::theme::setup(&cc.egui_ctx);
         let shared = Arc::new(Mutex::new(Snapshot::default()));
         let (tx, rx) = std::sync::mpsc::channel::<Action>();
         telemetry::spawn(cc.egui_ctx.clone(), shared.clone(), rx);
         let update_state = Arc::new(Mutex::new(updater::UpdateState::default()));
         let update_check = updater::spawn(cc.egui_ctx.clone(), update_state.clone());
+        let (install_phase, install_rx) = if install::is_installed_running() {
+            (InstallPhase::Ready, None)
+        } else {
+            (
+                InstallPhase::Running,
+                Some(spawn_install_worker(&cc.egui_ctx)),
+            )
+        };
         Self {
             tab: Tab::Overview,
             shared,
@@ -60,6 +101,202 @@ impl SpiredmApp {
             update_popup_open: false,
             update_notified_version: None,
             manual_check_pending: false,
+            install_phase,
+            install_rx,
+            tray_events: None,
+            hidden_to_tray: start_hidden,
+            hide_cmd_sent: false,
+            tray_balloon_shown: false,
+            exiting: false,
+            confirm_uninstall: false,
+        }
+    }
+
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.hidden_to_tray = true;
+        self.hide_cmd_sent = true;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        ctx.request_repaint();
+        if !self.tray_balloon_shown {
+            self.tray_balloon_shown = true;
+            tray::balloon(
+                "SpiredmSecure is still protecting this PC",
+                "It keeps running in the system tray. Right-click the tray icon to open it or exit completely.",
+            );
+        }
+    }
+
+    fn show_install_screen(&mut self, ui: &mut Ui) {
+        enum UiAction {
+            Retry,
+            Skip,
+        }
+        let mut action: Option<UiAction> = None;
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BG_BASE).inner_margin(Margin::same(0)))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                paint_background(ui, full);
+                let w = 540.0_f32.min(full.width() - 64.0);
+                let content = Rect::from_center_size(full.center(), egui::vec2(w, 410.0));
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(content)
+                        .layout(Layout::top_down(Align::Center)),
+                    |ui| {
+                        ui.set_width(w);
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(68.0, 68.0), Sense::hover());
+                        let p = ui.painter().clone();
+                        p.rect_filled(r, 14.0, ACCENT);
+                        p.text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            "S",
+                            display(44.0),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(18.0);
+                        match &self.install_phase {
+                            InstallPhase::Running => {
+                                ui.label(
+                                    RichText::new("INSTALLING SPIREDMSECURE")
+                                        .font(display(34.0))
+                                        .color(TEXT),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Setting up v{} on this PC — this only takes a moment.",
+                                        updater::CURRENT_VERSION
+                                    ))
+                                    .font(nav(13.0))
+                                    .color(MUTED),
+                                );
+                                ui.add_space(22.0);
+                                let t = ui.input(|i| i.time) as f32;
+                                let pct = 50.0 + 34.0 * (t * 2.4).sin();
+                                bar(ui, w, 6.0, pct, ACCENT);
+                                ui.add_space(20.0);
+                                Frame::new()
+                                    .fill(SURFACE)
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(6)
+                                    .inner_margin(Margin::symmetric(18, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(w - 36.0);
+                                        ui.spacing_mut().item_spacing.y = 9.0;
+                                        for line in [
+                                            "Copying application files to your user profile",
+                                            "Creating Desktop and Start Menu shortcuts",
+                                            "Registering with Add or remove programs",
+                                            "Starting SpiredmSecure with Windows",
+                                        ] {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 8.0;
+                                                let (dot, _) = ui.allocate_exact_size(
+                                                    egui::vec2(6.0, 6.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    dot.center(),
+                                                    2.6,
+                                                    ACCENT,
+                                                );
+                                                ui.label(
+                                                    RichText::new(line)
+                                                        .font(body(11.5))
+                                                        .color(TEXT),
+                                                );
+                                            });
+                                        }
+                                    });
+                                ui.add_space(16.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Installs for your Windows account only · no administrator rights needed",
+                                    )
+                                    .font(nav(11.5))
+                                    .color(DIM),
+                                );
+                            }
+                            InstallPhase::Done => {
+                                ui.label(
+                                    RichText::new("INSTALLED — STARTING…")
+                                        .font(display(34.0))
+                                        .color(TEXT),
+                                );
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Launching SpiredmSecure v{} from {}",
+                                        updater::CURRENT_VERSION,
+                                        install::install_dir().display()
+                                    ))
+                                    .font(body(12.0))
+                                    .color(MUTED),
+                                );
+                            }
+                            InstallPhase::Failed(err) => {
+                                ui.label(
+                                    RichText::new("INSTALLATION FAILED")
+                                        .font(display(34.0))
+                                        .color(TEXT),
+                                );
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new(err.clone())
+                                        .font(body(12.0))
+                                        .color(DANGER),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Retry the installation, or run SpiredmSecure directly without installing.",
+                                    )
+                                    .font(body(11.5))
+                                    .color(MUTED),
+                                );
+                                ui.add_space(18.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if primary_button_sized(
+                                        ui,
+                                        "RETRY INSTALL",
+                                        egui::vec2(160.0, 36.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(UiAction::Retry);
+                                    }
+                                    if ghost_button_sized(
+                                        ui,
+                                        "RUN WITHOUT INSTALLING",
+                                        egui::vec2(212.0, 36.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(UiAction::Skip);
+                                    }
+                                });
+                            }
+                            InstallPhase::Ready => {}
+                        }
+                    },
+                );
+            });
+        match action {
+            Some(UiAction::Retry) => {
+                self.install_phase = InstallPhase::Running;
+                self.install_rx = Some(spawn_install_worker(&ctx));
+                ctx.request_repaint();
+            }
+            Some(UiAction::Skip) => {
+                self.install_phase = InstallPhase::Ready;
+                ctx.request_repaint();
+            }
+            None => {}
         }
     }
 
@@ -85,11 +322,90 @@ impl eframe::App for SpiredmApp {
         BG_VOID.to_normalized_gamma_f32()
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Tray icon clicks / menu commands.
+        if let Some(rx) = &self.tray_events {
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    tray::TrayEvent::Show => {
+                        self.hidden_to_tray = false;
+                        self.hide_cmd_sent = false;
+                        tray::restore_window(ctx);
+                    }
+                    tray::TrayEvent::Exit => {
+                        self.exiting = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+        // Closing the window keeps SpiredmSecure running in the tray; the only
+        // real exits are the tray "Exit" command, an update swap, or uninstall.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let installing = self
+                .update_state
+                .lock()
+                .map(|u| u.installing)
+                .unwrap_or(false);
+            let install_done = matches!(self.install_phase, InstallPhase::Ready);
+            if install_done && !(self.exiting || installing) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                if !self.hidden_to_tray {
+                    self.hide_to_tray(ctx);
+                }
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         // Dark titlebar/window attributes on Windows.
         if !self.dwm_applied {
             self.dwm_applied = true;
             apply_window_style();
+        }
+        // First-run installation: copy to LocalAppData, create shortcuts and
+        // relaunch from the installed location.
+        let install_poll = self.install_rx.as_ref().map(|rx| rx.try_recv());
+        match install_poll {
+            Some(Ok(Ok(path))) => {
+                self.install_rx = None;
+                match install::spawn_installed(&path) {
+                    Ok(()) => {
+                        self.install_phase = InstallPhase::Done;
+                        self.exiting = true;
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                        ui.ctx().request_repaint();
+                    }
+                    Err(e) => self.install_phase = InstallPhase::Failed(e),
+                }
+            }
+            Some(Ok(Err(e))) => {
+                self.install_rx = None;
+                self.install_phase = InstallPhase::Failed(e);
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.install_rx = None;
+                self.install_phase =
+                    InstallPhase::Failed("Installer stopped unexpectedly.".to_string());
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+        if !matches!(self.install_phase, InstallPhase::Ready) {
+            self.show_install_screen(ui);
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            return;
+        }
+        // Tray icon is created once the app is actually installed/running.
+        if self.tray_events.is_none() {
+            self.tray_events = Some(tray::spawn(ui.ctx().clone()));
+        }
+        // Started by the Windows startup entry ("--background"): eframe forces
+        // the window visible after the first painted frame, so hide it again
+        // straight away — the app lives in the tray until the user opens it.
+        if self.hidden_to_tray && !self.hide_cmd_sent {
+            self.hide_cmd_sent = true;
+            ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
         }
         // Pull the latest snapshot only when a new sweep was published.
         if let Ok(guard) = self.shared.lock() {
@@ -139,7 +455,7 @@ impl eframe::App for SpiredmApp {
         // ---------------- Custom title bar / navigation ----------------
         let clean = self.snapshot.findings.is_empty();
         let finding_count = self.snapshot.findings.len();
-        let mut logout_requested = false;
+        let mut hide_requested = false;
         let mut open_settings = false;
         let mut update_clicked = false;
 
@@ -243,9 +559,9 @@ impl eframe::App for SpiredmApp {
                     right.spacing_mut().item_spacing.x = 0.0;
 
                     let close = window_button(&mut right, WinBtn::Close)
-                        .on_hover_text("Close");
+                        .on_hover_text("Close to tray (still protecting)");
                     if close.clicked() {
-                        logout_requested = true;
+                        hide_requested = true;
                     }
                     right.add_space(8.0);
                     let max_btn = window_button(&mut right, WinBtn::Maximize)
@@ -332,8 +648,8 @@ impl eframe::App for SpiredmApp {
                 self.toast("Checking for updates…", true);
             }
         }
-        if logout_requested {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        if hide_requested {
+            self.hide_to_tray(ui.ctx());
         }
 
         // ---------------- Main content: left workspace + right sidebar ----------------
@@ -498,6 +814,10 @@ impl eframe::App for SpiredmApp {
             let mut close_modal = false;
             let mut modal_check = false;
             let mut modal_show_update = false;
+            let mut uninstall_clicked = false;
+            let mut confirm_remove = false;
+            let mut cancel_remove = false;
+            let confirm_open = self.confirm_uninstall;
             let snapshot = &self.snapshot;
             let mut modal_action: Option<Action> = None;
             egui::Window::new("SpiredmSecure")
@@ -598,7 +918,7 @@ impl eframe::App for SpiredmApp {
                             }
                         });
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(10.0);
                     ui.label(
                         RichText::new(format!(
                             "{} processes · {} sockets · {} persistence entries · sweep #{}",
@@ -610,8 +930,78 @@ impl eframe::App for SpiredmApp {
                         .font(nav(11.5))
                         .color(DIM),
                     );
+                    ui.add_space(8.0);
+                    let installed_line = if std::env::var_os("SPIREDMSECURE_PORTABLE").is_some() {
+                        "Running in portable mode (not installed)".to_string()
+                    } else {
+                        format!("Installed at {}", install::install_dir().display())
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(installed_line).font(nav(11.5)).color(DIM));
+                        right_aligned(ui, 24.0, |ui| {
+                            if link_button(ui, "UNINSTALL  ›").clicked() {
+                                uninstall_clicked = true;
+                            }
+                        });
+                    });
+                    if confirm_open {
+                        ui.add_space(8.0);
+                        Frame::new()
+                            .fill(MAROON_DEEP)
+                            .stroke(Stroke::new(1.0, ACCENT_DIM))
+                            .corner_radius(4)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("REMOVE SPIREDMSECURE FROM THIS PC?")
+                                        .font(nav(12.5))
+                                        .color(TEXT),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Removes the app, shortcuts, startup entry and tray protection.",
+                                    )
+                                    .font(body(11.0))
+                                    .color(MUTED),
+                                );
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if primary_button_sized(ui, "REMOVE", egui::vec2(96.0, 30.0))
+                                        .clicked()
+                                    {
+                                        confirm_remove = true;
+                                    }
+                                    if ghost_button_sized(ui, "CANCEL", egui::vec2(92.0, 30.0))
+                                        .clicked()
+                                    {
+                                        cancel_remove = true;
+                                    }
+                                });
+                            });
+                    }
                 });
             self.settings_open = open && !close_modal;
+            if uninstall_clicked {
+                self.confirm_uninstall = true;
+            }
+            if cancel_remove {
+                self.confirm_uninstall = false;
+            }
+            if confirm_remove {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--uninstall").spawn();
+                }
+                self.exiting = true;
+                self.settings_open = false;
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            if !self.settings_open {
+                self.confirm_uninstall = false;
+            }
             if let Some(action) = modal_action {
                 self.send_action(action);
             }

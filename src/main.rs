@@ -2,19 +2,31 @@
 #![allow(dead_code)]
 
 mod app;
+mod install;
 mod model;
 mod telemetry;
 mod theme;
+mod tray;
 mod updater;
 mod views;
 mod widgets;
 
 fn main() -> eframe::Result {
+    // Uninstall entry point (used by "Add or remove programs" and the settings modal).
+    if std::env::args().any(|a| a == "--uninstall") {
+        let _ = install::uninstall();
+        return Ok(());
+    }
+
+    // Launched by the Windows startup entry: installed copy starts hidden in the tray.
+    let start_hidden = install::is_installed_running() && install::started_in_background();
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("SpiredmSecure")
         .with_decorations(false)
         .with_inner_size([1380.0, 880.0])
-        .with_min_inner_size([1080.0, 700.0]);
+        .with_min_inner_size([1080.0, 700.0])
+        .with_visible(!start_hidden);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -26,6 +38,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "SpiredmSecure",
         options,
-        Box::new(|cc| Ok(Box::new(app::SpiredmApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::SpiredmApp::new(cc, start_hidden)))),
     )
 }

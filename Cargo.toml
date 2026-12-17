@@ -1,6 +1,6 @@
 ﻿[package]
 name = "spiredmsecure"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Lightweight native Windows security monitor with dark crimson UI"
 
@@ -14,9 +14,12 @@ serde_json = "1"
 windows-sys = { version = "0.101.0", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
   "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
+  "Win32_System_LibraryLoader",
   "Win32_System_Performance",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -1,4 +1,6 @@
 /target
+/dist
+/installer/spiredmsecure.exe
 **/*.rs.bk
 *.log
 .DS_Store
