@@ -12,9 +12,17 @@ mod views;
 mod widgets;
 
 fn main() -> eframe::Result {
-    // Uninstall entry point (used by "Add or remove programs" and the settings modal).
+    // Uninstall entry point (used by the settings modal and "Add or remove programs").
     if std::env::args().any(|a| a == "--uninstall") {
-        let _ = install::uninstall();
+        if let Some(inno) = install::inno_uninstaller() {
+            // Installed via SpiredmSecure-Setup: let its uninstaller remove
+            // files, shortcuts, startup entry and registry entries cleanly.
+            let _ = std::process::Command::new(&inno)
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+                .spawn();
+        } else {
+            let _ = install::uninstall();
+        }
         return Ok(());
     }
 

@@ -233,6 +233,20 @@ pub fn spawn_installed(exe: &Path) -> Result<(), String> {
         .map_err(|e| format!("Installed, but could not start {}: {e}", exe.display()))
 }
 
+/// Returns the Inno Setup uninstaller (`unins000.exe` etc.) if this copy was
+/// installed with `SpiredmSecure-Setup-*.exe`.
+pub fn inno_uninstaller() -> Option<PathBuf> {
+    let dir = install_dir();
+    let entries = fs::read_dir(&dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("unins") && name.ends_with(".exe") && entry.path().is_file() {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
 /// Removes shortcuts, startup entry, uninstall registration and (after this
 /// process exits) the install folder itself.
 pub fn uninstall() -> Result<(), String> {
