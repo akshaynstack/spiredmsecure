@@ -1,6 +1,6 @@
 ﻿[package]
 name = "spiredmsecure"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Lightweight native Windows security monitor with dark crimson UI"
 
@@ -19,6 +19,9 @@ windows-sys = { version = "0.101.0", features = [
   "Win32_System_Performance",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+embed-resource = "2.5"
 
 [profile.release]
 opt-level = 3
