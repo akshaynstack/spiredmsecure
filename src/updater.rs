@@ -148,6 +148,25 @@ fn fetch_release_json(url: &str) -> Result<Option<Value>, String> {
     }
 }
 
+/// Turns GitHub's markdown release notes into compact plain text for the popup.
+fn clean_notes(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let cleaned = line
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .trim_start_matches(['-', '*', ' '])
+            .replace("**", "")
+            .replace('`', "");
+        if !cleaned.is_empty() {
+            out.push(cleaned);
+        }
+    }
+    let joined = out.join("\n");
+    joined.chars().take(420).collect::<String>().trim().to_string()
+}
+
 fn parse_version(v: &str) -> Vec<u64> {
     v.trim()
         .trim_start_matches(['v', 'V'])
@@ -240,12 +259,9 @@ fn run_check(ctx: &egui::Context, shared: &Arc<Mutex<UpdateState>>) {
                             st.latest = Some(tag.clone());
                             st.url = Some(url);
                             st.size = size;
-                            st.notes = json
-                                .get("body")
-                                .and_then(|b| b.as_str())
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
+                            st.notes = clean_notes(
+                                json.get("body").and_then(|b| b.as_str()).unwrap_or(""),
+                            );
                             st.error = None;
                         } else {
                             set_error = Some("Release has no downloadable exe asset".into());
