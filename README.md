@@ -4,11 +4,9 @@ Lightweight native Windows security and system-monitoring app built in Rust with
 
 ## Promo film
 
-[![SpiredmSecure promo film](https://github.com/akshaynstack/spiredmsecure/releases/download/v0.1.3/SpiredmSecure-Promo-poster.png)](https://github.com/akshaynstack/spiredmsecure/releases/download/v0.1.3/SpiredmSecure-Promo-1080p.mp4)
+https://github.com/user-attachments/assets/8c02d425-95a5-44f8-9de0-da9875b2ce61
 
 A 41-second motion-graphics promo — no voice-over, cut to a custom trap soundtrack synced beat-for-beat. It walks through the app as it actually looks: the live guard overview, process filtering and detail card, network C2 hits, one-click cleanup from AT RISK to PROTECTED, the native Rust internals, tray mode and the auto-update popup.
-
-**[▶ Watch the promo film — 1920×1080 MP4 →](https://github.com/akshaynstack/spiredmsecure/releases/download/v0.1.3/SpiredmSecure-Promo-1080p.mp4)**
 
 ## Download & install
 
